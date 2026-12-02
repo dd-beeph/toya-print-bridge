@@ -1,7 +1,9 @@
 package com.toya.printbridge
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
@@ -26,21 +28,24 @@ class MainActivity : Activity() {
 
     private lateinit var pdfManager: PdfDocumentManager
     private lateinit var settingsRepository: PrintSettingsRepository
+    private lateinit var usbPrinterManager: UsbPrinterManager
     private lateinit var currentSettings: PrintSettings
 
     private val backgroundExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var statusTextView: TextView
+    private lateinit var printerStatusTextView: TextView
     private lateinit var settingsSummaryTextView: TextView
     private lateinit var fileInfoTextView: TextView
     private lateinit var pageIndicatorTextView: TextView
     private lateinit var previewImageView: ImageView
     private lateinit var btnPrevPage: Button
     private lateinit var btnNextPage: Button
-    private lateinit var btnPrintPlaceholder: Button
+    private lateinit var btnPrintInvoice: Button
 
     private var currentPageIndex: Int = 0
+    private var isPrinting: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(android.R.style.Theme_Material_Light_NoActionBar)
@@ -48,10 +53,17 @@ class MainActivity : Activity() {
 
         pdfManager = PdfDocumentManager(this)
         settingsRepository = PrintSettingsRepository(this)
+        usbPrinterManager = UsbPrinterManager(this)
         currentSettings = settingsRepository.load()
 
         setupUserInterface()
+        refreshPrinterStatus()
         handleIncomingIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshPrinterStatus()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -79,9 +91,18 @@ class MainActivity : Activity() {
             text = "Status: Siap menerima dokumen PDF"
             textSize = 14f
             setTextColor(Color.parseColor("#2B6CB0"))
-            setPadding(0, 8, 0, 12)
+            setPadding(0, 6, 0, 4)
         }
         rootLayout.addView(statusTextView)
+
+        printerStatusTextView = TextView(this).apply {
+            text = "Printer USB: Memeriksa koneksi..."
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#2F855A"))
+            setPadding(0, 0, 0, 12)
+        }
+        rootLayout.addView(printerStatusTextView)
 
         val actionBarLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -104,28 +125,24 @@ class MainActivity : Activity() {
                 }
             }
         }
-        val settingsBtnParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            marginStart = 16
-        }
-        actionBarLayout.addView(btnSettings, settingsBtnParams)
+        actionBarLayout.addView(btnSettings, createHorizontalMarginParams(12))
 
-        btnPrintPlaceholder = Button(this).apply {
-            text = "Cetak Faktur (Tahap C)"
-            isEnabled = false
+        val btnCheckUsb = Button(this).apply {
+            text = "Cek USB"
             setOnClickListener {
-                statusTextView.text = "Status: Format ${currentSettings.paperWidthInch}x${currentSettings.paperHeightInch} inci siap. Lanjut ke Tahap C untuk mesin cetak USB ESC/P."
+                refreshPrinterStatus()
+                statusTextView.text = "Status: Pengecekan port USB selesai."
             }
         }
-        val printBtnParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            marginStart = 16
+        actionBarLayout.addView(btnCheckUsb, createHorizontalMarginParams(12))
+
+        btnPrintInvoice = Button(this).apply {
+            text = "Cetak Faktur"
+            isEnabled = false
+            setOnClickListener { showPrintOptionsDialog() }
         }
-        actionBarLayout.addView(btnPrintPlaceholder, printBtnParams)
+        actionBarLayout.addView(btnPrintInvoice, createHorizontalMarginParams(12))
+
         rootLayout.addView(actionBarLayout)
 
         settingsSummaryTextView = TextView(this).apply {
@@ -217,6 +234,123 @@ class MainActivity : Activity() {
         setContentView(rootLayout)
     }
 
+    private fun createHorizontalMarginParams(startMargin: Int): LinearLayout.LayoutParams {
+        return LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            marginStart = startMargin
+        }
+    }
+
+    private fun refreshPrinterStatus() {
+        val status = usbPrinterManager.getPrinterStatusText()
+        printerStatusTextView.text = status
+        val isDetected = !status.contains("Tidak terdeteksi")
+        printerStatusTextView.setTextColor(
+            Color.parseColor(if (isDetected) "#2F855A" else "#C53030")
+        )
+    }
+
+    private fun showPrintOptionsDialog() {
+        if (isPrinting || pdfManager.pageCount <= 0) return
+
+        val totalPages = pdfManager.pageCount
+        if (totalPages == 1) {
+            startPrintJob(listOf(0))
+            return
+        }
+
+        val options = arrayOf(
+            "Cetak Halaman Aktif Saja (Halaman ${currentPageIndex + 1})",
+            "Cetak Semua Halaman (1 sampai $totalPages)"
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("Pilih Halaman Cetak")
+            .setItems(options) { _, which ->
+                if (which == 0) {
+                    startPrintJob(listOf(currentPageIndex))
+                } else {
+                    startPrintJob((0 until totalPages).toList())
+                }
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun startPrintJob(pageIndices: List<Int>) {
+        isPrinting = true
+        btnPrintInvoice.isEnabled = false
+        statusTextView.text = "Status: Menyiapkan data grafis ESC/P..."
+
+        val snapshotSettings = currentSettings
+
+        backgroundExecutor.execute {
+            val renderedBitmaps = mutableListOf<Bitmap>()
+            try {
+                for ((idx, pageIndex) in pageIndices.withIndex()) {
+                    mainHandler.post {
+                        statusTextView.text = "Status: Mengonversi halaman ${idx + 1} dari ${pageIndices.size}..."
+                    }
+                    val bmp = pdfManager.renderPageForPrint(pageIndex, snapshotSettings)
+                    if (bmp != null) {
+                        renderedBitmaps.add(bmp)
+                    }
+                }
+
+                if (renderedBitmaps.isEmpty()) {
+                    mainHandler.post {
+                        isPrinting = false
+                        btnPrintInvoice.isEnabled = true
+                        statusTextView.text = "Kesalahan: Gagal merender halaman untuk dicetak."
+                    }
+                    return@execute
+                }
+
+                mainHandler.post {
+                    statusTextView.text = "Status: Menyusun perintah biner Epson LX-310..."
+                }
+                val escPosBytes = EscPosEncoder.encodeDocument(renderedBitmaps, snapshotSettings)
+
+                for (bmp in renderedBitmaps) {
+                    bmp.recycle()
+                }
+                renderedBitmaps.clear()
+
+                usbPrinterManager.ensurePermissionAndPrint(
+                    data = escPosBytes,
+                    onProgress = { progressText ->
+                        mainHandler.post {
+                            statusTextView.text = "Status: $progressText"
+                        }
+                    },
+                    onResult = { result ->
+                        mainHandler.post {
+                            isPrinting = false
+                            btnPrintInvoice.isEnabled = pdfManager.pageCount > 0
+                            refreshPrinterStatus()
+                            result.onSuccess { successMsg ->
+                                statusTextView.text = "Status: $successMsg"
+                            }.onFailure { err ->
+                                statusTextView.text = "Kesalahan Cetak: ${err.message ?: "Gagal mengirim ke printer"}"
+                            }
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                for (bmp in renderedBitmaps) {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+                mainHandler.post {
+                    isPrinting = false
+                    btnPrintInvoice.isEnabled = pdfManager.pageCount > 0
+                    statusTextView.text = "Kesalahan Cetak: ${e.message}"
+                }
+            }
+        }
+    }
+
     private fun openSystemPdfPicker() {
         val pickIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -261,7 +395,7 @@ class MainActivity : Activity() {
         statusTextView.text = "Status: Memuat dokumen PDF..."
         btnPrevPage.isEnabled = false
         btnNextPage.isEnabled = false
-        btnPrintPlaceholder.isEnabled = false
+        btnPrintInvoice.isEnabled = false
 
         backgroundExecutor.execute {
             val openResult = pdfManager.openPdf(uri)
@@ -269,7 +403,7 @@ class MainActivity : Activity() {
                 openResult.onSuccess { totalPages ->
                     fileInfoTextView.text = "File: ${pdfManager.currentFileName} ($totalPages halaman)"
                     statusTextView.text = "Status: PDF berhasil dimuat."
-                    btnPrintPlaceholder.isEnabled = true
+                    btnPrintInvoice.isEnabled = !isPrinting
                     loadPagePreview(0)
                 }.onFailure { error ->
                     fileInfoTextView.text = "Gagal membaca dokumen."
