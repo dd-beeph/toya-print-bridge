@@ -25,10 +25,14 @@ class MainActivity : Activity() {
     }
 
     private lateinit var pdfManager: PdfDocumentManager
+    private lateinit var settingsRepository: PrintSettingsRepository
+    private lateinit var currentSettings: PrintSettings
+
     private val backgroundExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var statusTextView: TextView
+    private lateinit var settingsSummaryTextView: TextView
     private lateinit var fileInfoTextView: TextView
     private lateinit var pageIndicatorTextView: TextView
     private lateinit var previewImageView: ImageView
@@ -41,7 +45,11 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         super.onCreate(savedInstanceState)
+
         pdfManager = PdfDocumentManager(this)
+        settingsRepository = PrintSettingsRepository(this)
+        currentSettings = settingsRepository.load()
+
         setupUserInterface()
         handleIncomingIntent(intent)
     }
@@ -71,7 +79,7 @@ class MainActivity : Activity() {
             text = "Status: Siap menerima dokumen PDF"
             textSize = 14f
             setTextColor(Color.parseColor("#2B6CB0"))
-            setPadding(0, 8, 0, 16)
+            setPadding(0, 8, 0, 12)
         }
         rootLayout.addView(statusTextView)
 
@@ -86,11 +94,29 @@ class MainActivity : Activity() {
         }
         actionBarLayout.addView(btnSelectPdf)
 
+        val btnSettings = Button(this).apply {
+            text = "Pengaturan Format"
+            setOnClickListener {
+                PrintSettingsDialog.show(this@MainActivity, settingsRepository) { updated, msg ->
+                    currentSettings = updated
+                    settingsSummaryTextView.text = updated.toSummaryText()
+                    statusTextView.text = "Status: $msg"
+                }
+            }
+        }
+        val settingsBtnParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            marginStart = 16
+        }
+        actionBarLayout.addView(btnSettings, settingsBtnParams)
+
         btnPrintPlaceholder = Button(this).apply {
-            text = "Pengaturan & Cetak (Tahap B-C)"
+            text = "Cetak Faktur (Tahap C)"
             isEnabled = false
             setOnClickListener {
-                statusTextView.text = "Status: Pratinjau PDF siap. Lanjut ke Tahap B untuk pengaturan cetak."
+                statusTextView.text = "Status: Format ${currentSettings.paperWidthInch}x${currentSettings.paperHeightInch} inci siap. Lanjut ke Tahap C untuk mesin cetak USB ESC/P."
             }
         }
         val printBtnParams = LinearLayout.LayoutParams(
@@ -102,18 +128,33 @@ class MainActivity : Activity() {
         actionBarLayout.addView(btnPrintPlaceholder, printBtnParams)
         rootLayout.addView(actionBarLayout)
 
+        settingsSummaryTextView = TextView(this).apply {
+            text = currentSettings.toSummaryText()
+            textSize = 12f
+            setTextColor(Color.parseColor("#1A365D"))
+            setBackgroundColor(Color.parseColor("#EBF8FF"))
+            setPadding(20, 14, 20, 14)
+        }
+        val summaryParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = 14
+        }
+        rootLayout.addView(settingsSummaryTextView, summaryParams)
+
         fileInfoTextView = TextView(this).apply {
             text = "Belum ada dokumen yang dimuat."
             textSize = 13f
             setTextColor(Color.parseColor("#4A5568"))
-            setPadding(0, 16, 0, 12)
+            setPadding(0, 14, 0, 10)
         }
         rootLayout.addView(fileInfoTextView)
 
         val navLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, 16)
+            setPadding(0, 0, 0, 14)
         }
 
         btnPrevPage = Button(this).apply {
