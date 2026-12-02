@@ -4,12 +4,14 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.roundToInt
 
 class PdfDocumentManager(private val context: Context) {
 
@@ -96,6 +98,66 @@ class PdfDocumentManager(private val context: Context) {
                     null,
                     null,
                     PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
+                )
+                bitmap
+            } catch (e: Exception) {
+                null
+            } finally {
+                page?.close()
+            }
+        }
+    }
+
+    fun renderPageForPrint(pageIndex: Int, settings: PrintSettings): Bitmap? {
+        return synchronized(renderLock) {
+            val renderer = pdfRenderer ?: return null
+            if (pageIndex < 0 || pageIndex >= renderer.pageCount) return null
+
+            var page: PdfRenderer.Page? = null
+            try {
+                page = renderer.openPage(pageIndex)
+
+                val dpiX = 120f
+                val dpiY = if (settings.printQuality == PrintQuality.HIGH) 144f else 72f
+
+                // Lebar maksimum kepala cetak Epson LX-310 adalah 8,0 inci (960 titik pada 120 DPI)
+                val effectivePaperWidthInch = settings.paperWidthInch.coerceAtMost(8.0f)
+                val canvasWidthPx = (effectivePaperWidthInch * dpiX).roundToInt().coerceIn(120, 960)
+                val canvasHeightPx = (settings.paperHeightInch * dpiY).roundToInt().coerceIn(72, 4320)
+
+                val totalLeftMm = (settings.marginLeftMm + settings.offsetHorizontalMm).coerceAtLeast(0f)
+                val totalTopMm = (settings.marginTopMm + settings.offsetVerticalMm).coerceAtLeast(0f)
+
+                val leftPx = (totalLeftMm / 25.4f) * dpiX
+                val topPx = (totalTopMm / 25.4f) * dpiY
+
+                val availWidthPx = (canvasWidthPx - leftPx).coerceAtLeast(60f)
+                val availHeightPx = (canvasHeightPx - topPx).coerceAtLeast(36f)
+
+                // Hitung skala proporsional dengan memperhitungkan perbedaan DPI horizontal dan vertikal
+                val scaleXForFit = availWidthPx / page.width.toFloat()
+                val scaleYForFit = (availHeightPx / page.height.toFloat()) * (dpiX / dpiY)
+                val baseScaleX = minOf(scaleXForFit, scaleYForFit)
+                val baseScaleY = baseScaleX * (dpiY / dpiX)
+
+                val matrix = Matrix().apply {
+                    postScale(baseScaleX, baseScaleY)
+                    postTranslate(leftPx, topPx)
+                }
+
+                val bitmap = Bitmap.createBitmap(
+                    canvasWidthPx,
+                    canvasHeightPx,
+                    Bitmap.Config.ARGB_8888
+                )
+                val canvas = Canvas(bitmap)
+                canvas.drawColor(Color.WHITE)
+
+                page.render(
+                    bitmap,
+                    null,
+                    matrix,
+                    PdfRenderer.Page.RENDER_MODE_FOR_PRINT
                 )
                 bitmap
             } catch (e: Exception) {
