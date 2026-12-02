@@ -16,10 +16,9 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
 import java.util.concurrent.Executors
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_CODE_PICK_PDF = 1001
@@ -40,6 +39,7 @@ class MainActivity : AppCompatActivity() {
     private var currentPageIndex: Int = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         super.onCreate(savedInstanceState)
         pdfManager = PdfDocumentManager(this)
         setupUserInterface()
@@ -188,7 +188,7 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_CODE_PICK_PDF && resultCode == Activity.RESULT_OK) {
+        if (requestCode == REQUEST_CODE_PICK_PDF && resultCode == RESULT_OK) {
             data?.data?.let { uri ->
                 loadPdfFromUri(uri)
             }
