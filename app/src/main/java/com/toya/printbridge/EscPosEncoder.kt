@@ -1,7 +1,9 @@
 package com.toya.printbridge
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import java.io.ByteArrayOutputStream
 import kotlin.math.roundToInt
 
@@ -9,7 +11,7 @@ object EscPosEncoder {
 
     // Satuan dasar vertikal Epson LX-310: 1 inci = 216 unit (1 pin = 3 unit = 1/72 inci)
     private const val UNITS_PER_INCH = 216
-    private const val BAND_ADVANCE_UNITS = 24 // 8 pin x 3 unit = 24/216 inci (1/9 inci)
+    private const val BAND_ADVANCE_UNITS = 24 // 8 pin x 3 unit = 24/216 inci
 
     fun encodeDocument(
         pageBitmaps: List<Bitmap>,
@@ -20,7 +22,7 @@ object EscPosEncoder {
         // ESC @ : Reset printer ke kondisi awal
         output.write(byteArrayOf(0x1B, 0x40))
 
-        // ESC U 1 : Mode cetak satu arah (Unidirectional) agar garis vertikal tabel lurus presisi
+        // ESC U 1 : Mode cetak satu arah (Unidirectional) agar garis vertikal lurus presisi
         output.write(byteArrayOf(0x1B, 0x55, 0x01))
 
         val repeatCount = settings.copies.coerceIn(1, 10)
@@ -35,6 +37,60 @@ object EscPosEncoder {
         return output.toByteArray()
     }
 
+    fun createCalibrationBitmap(settings: PrintSettings): Bitmap {
+        val dpiX = 120f
+        val dpiY = if (settings.printQuality == PrintQuality.DRAFT) 72f else 144f
+
+        val effectiveWidthInch = settings.paperWidthInch.coerceAtMost(8.0f)
+        val widthPx = (effectiveWidthInch * dpiX).roundToInt().coerceIn(240, 960)
+        val heightPx = (settings.paperHeightInch * dpiY).roundToInt().coerceIn(144, 4320)
+
+        val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+
+        val borderPaint = Paint().apply {
+            color = Color.BLACK
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+        }
+        val thinPaint = Paint().apply {
+            color = Color.BLACK
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+        }
+        val textPaint = Paint().apply {
+            color = Color.BLACK
+            textSize = if (dpiY > 100f) 24f else 14f
+            isFakeBoldText = true
+        }
+
+        val leftPx = ((settings.marginLeftMm + settings.offsetHorizontalMm).coerceAtLeast(0f) / 25.4f) * dpiX
+        val topPx = ((settings.marginTopMm + settings.offsetVerticalMm).coerceAtLeast(0f) / 25.4f) * dpiY
+        val rightPx = (widthPx - 6f).coerceAtLeast(leftPx + 40f)
+        val bottomPx = (heightPx - 6f).coerceAtLeast(topPx + 40f)
+
+        // Bingkai area cetak sesuai margin
+        canvas.drawRect(leftPx, topPx, rightPx, bottomPx, borderPaint)
+
+        // Garis silang tengah untuk cek kelurusan
+        val midX = (leftPx + rightPx) / 2f
+        val midY = (topPx + bottomPx) / 2f
+        canvas.drawLine(leftPx, midY, rightPx, midY, thinPaint)
+        canvas.drawLine(midX, topPx, midX, bottomPx, thinPaint)
+
+        // Teks uji ketebalan untuk memeriksa tembusan kertas 3-ply
+        val startTextX = leftPx + 16f
+        val lineStepY = if (dpiY > 100f) 34f else 20f
+        canvas.drawText("UJI KALIBRASI TOYA PRINT BRIDGE - EPSON LX-310", startTextX, topPx + lineStepY, textPaint)
+        canvas.drawText("Kertas: ${settings.paperWidthInch} x ${settings.paperHeightInch} inci | Panjang: ${settings.pageLengthInch} inci", startTextX, topPx + lineStepY * 2, textPaint)
+        canvas.drawText("Margin Kiri/Atas: ${settings.marginLeftMm}/${settings.marginTopMm} mm | Geser H/V: ${settings.offsetHorizontalMm}/${settings.offsetVerticalMm} mm", startTextX, topPx + lineStepY * 3, textPaint)
+        canvas.drawText("Uji Keterbacaan 3-Ply: 0123456789 Rp 12.500.000,- ABCDEFGHIJKLMNOPQRSTUVWXYZ", startTextX, topPx + lineStepY * 4, textPaint)
+        canvas.drawText("BATAS BAWAH HALAMAN (PERIKSA JARAK KE GARIS SOBEKAN)", startTextX, (bottomPx - 12f).coerceAtLeast(topPx + lineStepY * 5), textPaint)
+
+        return bitmap
+    }
+
     private fun encodeSinglePage(
         output: ByteArrayOutputStream,
         bitmap: Bitmap,
@@ -42,48 +98,73 @@ object EscPosEncoder {
     ) {
         val width = bitmap.width
         val height = bitmap.height
-        val pixels = IntArray(width * height)
-        bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+        val rawPixels = IntArray(width * height)
+        bitmap.getPixels(rawPixels, 0, width, 0, 0, width, height)
 
-        val isHighQuality = settings.printQuality == PrintQuality.HIGH
-        val verticalStepPx = if (isHighQuality) 2 else 1
+        val darkMap = buildDarkPixelMap(rawPixels, width, height, settings.inkThickness)
+
+        val isDraft = settings.printQuality == PrintQuality.DRAFT
+        val isDoubleStrike = settings.printQuality == PrintQuality.HIGH
+        val verticalStepPx = if (isDraft) 1 else 2
         val bandPixelHeight = 8 * verticalStepPx
 
+        val targetPageUnits = (settings.pageLengthInch * UNITS_PER_INCH).roundToInt().coerceAtLeast(24)
         var unitsAdvanced = 0
         var y = 0
 
         while (y < height) {
-            val hasInkPass1 = bandHasInk(pixels, width, height, y, verticalStepPx)
+            // Hentikan rendering jika sudah mencapai batas fisik panjang halaman agar tidak meluber
+            if (settings.paperFeedMode != PaperFeedMode.NONE && unitsAdvanced >= targetPageUnits) {
+                break
+            }
 
-            if (isHighQuality) {
-                val hasInkPass2 = bandHasInk(pixels, width, height, y + 1, verticalStepPx)
+            if (isDraft) {
+                if (bandHasInk(darkMap, width, height, y, 1)) {
+                    writeGraphicsBand(output, darkMap, width, height, y, 1)
+                }
+                val stepUnits = calculateSafeAdvance(unitsAdvanced, targetPageUnits, BAND_ADVANCE_UNITS, settings.paperFeedMode)
+                if (stepUnits > 0) {
+                    writeMicroFeed(output, stepUnits)
+                    unitsAdvanced += stepUnits
+                }
+            } else {
+                // Mode Standar (120x144 DPI) dan Mode Ekstra Pekat 3-Ply (Double-Strike)
+                val hasInkPass1 = bandHasInk(darkMap, width, height, y, 2)
+                val hasInkPass2 = bandHasInk(darkMap, width, height, y + 1, 2)
 
                 if (hasInkPass1) {
-                    writeGraphicsBand(output, pixels, width, height, y, verticalStepPx)
+                    writeGraphicsBand(output, darkMap, width, height, y, 2)
+                    if (isDoubleStrike) {
+                        // Ketukan kedua tepat di posisi yang sama untuk menembus lembar karbon ke-3
+                        writeGraphicsBand(output, darkMap, width, height, y, 2)
+                    }
                 }
-                // Geser jarum 1/216 inci ke bawah untuk tumpukan ketebalan 3-ply
-                writeMicroFeed(output, 1)
-                unitsAdvanced += 1
+
+                val microStep1 = calculateSafeAdvance(unitsAdvanced, targetPageUnits, 1, settings.paperFeedMode)
+                if (microStep1 > 0) {
+                    writeMicroFeed(output, microStep1)
+                    unitsAdvanced += microStep1
+                }
 
                 if (hasInkPass2) {
-                    writeGraphicsBand(output, pixels, width, height, y + 1, verticalStepPx)
+                    writeGraphicsBand(output, darkMap, width, height, y + 1, 2)
+                    if (isDoubleStrike) {
+                        writeGraphicsBand(output, darkMap, width, height, y + 1, 2)
+                    }
                 }
-                // Lanjutkan sisa 23/216 inci agar total maju tepat 24/216 inci
-                writeMicroFeed(output, BAND_ADVANCE_UNITS - 1)
-                unitsAdvanced += (BAND_ADVANCE_UNITS - 1)
-            } else {
-                if (hasInkPass1) {
-                    writeGraphicsBand(output, pixels, width, height, y, verticalStepPx)
+
+                val remainingBandUnits = BAND_ADVANCE_UNITS - microStep1
+                val microStep2 = calculateSafeAdvance(unitsAdvanced, targetPageUnits, remainingBandUnits, settings.paperFeedMode)
+                if (microStep2 > 0) {
+                    writeMicroFeed(output, microStep2)
+                    unitsAdvanced += microStep2
                 }
-                writeMicroFeed(output, BAND_ADVANCE_UNITS)
-                unitsAdvanced += BAND_ADVANCE_UNITS
             }
 
             y += bandPixelHeight
         }
 
-        // Atur tarikan kertas akhir halaman agar tepat berhenti di garis sobekan faktur
-        val targetPageUnits = (settings.pageLengthInch * UNITS_PER_INCH).roundToInt()
+        // Atur sisa tarikan kertas agar berhenti presisi di garis sobekan 5,5 inci
         when (settings.paperFeedMode) {
             PaperFeedMode.FORM_FEED -> {
                 val remaining = targetPageUnits - unitsAdvanced
@@ -92,8 +173,8 @@ object EscPosEncoder {
                 }
             }
             PaperFeedMode.TEAR_OFF -> {
-                // Maju ke akhir halaman ditambah ~0,85 inci (184 unit) menuju pisau sobek
                 val remainingToEnd = (targetPageUnits - unitsAdvanced).coerceAtLeast(0)
+                // Tambahan ~0,85 inci (184 unit) menuju posisi pisau sobek Epson LX-310
                 writeMicroFeed(output, remainingToEnd + 184)
             }
             PaperFeedMode.NONE -> {
@@ -102,8 +183,51 @@ object EscPosEncoder {
         }
     }
 
-    private fun bandHasInk(
+    private fun calculateSafeAdvance(
+        currentUnits: Int,
+        targetUnits: Int,
+        desiredAdvance: Int,
+        feedMode: PaperFeedMode
+    ): Int {
+        if (feedMode == PaperFeedMode.NONE) return desiredAdvance
+        val remaining = targetUnits - currentUnits
+        return remaining.coerceIn(0, desiredAdvance)
+    }
+
+    private fun buildDarkPixelMap(
         pixels: IntArray,
+        width: Int,
+        height: Int,
+        thickness: InkThickness
+    ): BooleanArray {
+        val threshold = thickness.luminanceThreshold
+        val baseMap = BooleanArray(width * height)
+
+        for (i in pixels.indices) {
+            val c = pixels[i]
+            val luminance = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
+            baseMap[i] = luminance < threshold
+        }
+
+        if (!thickness.thickenHorizontal) {
+            return baseMap
+        }
+
+        // Penebalan horizontal 1 piksel untuk memperkuat garis & teks tipis pada rangkap 3-ply
+        val thickened = baseMap.copyOf()
+        for (row in 0 until height) {
+            val offset = row * width
+            for (x in 0 until width - 1) {
+                if (baseMap[offset + x]) {
+                    thickened[offset + x + 1] = true
+                }
+            }
+        }
+        return thickened
+    }
+
+    private fun bandHasInk(
+        darkMap: BooleanArray,
         width: Int,
         height: Int,
         startY: Int,
@@ -114,7 +238,7 @@ object EscPosEncoder {
             if (py >= height) break
             val rowOffset = py * width
             for (x in 0 until width) {
-                if (isDarkPixel(pixels[rowOffset + x])) {
+                if (darkMap[rowOffset + x]) {
                     return true
                 }
             }
@@ -124,19 +248,18 @@ object EscPosEncoder {
 
     private fun writeGraphicsBand(
         output: ByteArrayOutputStream,
-        pixels: IntArray,
+        darkMap: BooleanArray,
         width: Int,
         height: Int,
         startY: Int,
         stepY: Int
     ) {
-        // Cari kolom paling kanan yang memiliki tinta agar printhead tidak bergerak sia-sia
         var rightMostX = -1
         for (x in width - 1 downTo 0) {
             var colHasInk = false
             for (bit in 0 until 8) {
                 val py = startY + (bit * stepY)
-                if (py < height && isDarkPixel(pixels[py * width + x])) {
+                if (py < height && darkMap[py * width + x]) {
                     colHasInk = true
                     break
                 }
@@ -161,7 +284,7 @@ object EscPosEncoder {
             var columnByte = 0
             for (bit in 0 until 8) {
                 val py = startY + (bit * stepY)
-                if (py < height && isDarkPixel(pixels[py * width + x])) {
+                if (py < height && darkMap[py * width + x]) {
                     columnByte = columnByte or (1 shl (7 - bit))
                 }
             }
@@ -169,7 +292,6 @@ object EscPosEncoder {
         }
 
         output.write(bandBytes)
-        // Carriage Return (0x0D) mengembalikan kepala cetak ke posisi kiri tanpa menggulung kertas
         output.write(0x0D)
     }
 
@@ -181,13 +303,5 @@ object EscPosEncoder {
             output.write(byteArrayOf(0x1B, 0x4A, step.toByte()))
             remaining -= step
         }
-    }
-
-    private fun isDarkPixel(color: Int): Boolean {
-        val r = Color.red(color)
-        val g = Color.green(color)
-        val b = Color.blue(color)
-        val luminance = (0.299 * r + 0.587 * g + 0.114 * b)
-        return luminance < 200.0
     }
 }
