@@ -118,7 +118,7 @@ class PdfDocumentManager(private val context: Context) {
                 page = renderer.openPage(pageIndex)
 
                 val dpiX = 120f
-                val dpiY = if (settings.printQuality == PrintQuality.HIGH) 144f else 72f
+                val dpiY = if (settings.printQuality == PrintQuality.DRAFT) 72f else 144f
 
                 // Lebar maksimum kepala cetak Epson LX-310 adalah 8,0 inci (960 titik pada 120 DPI)
                 val effectivePaperWidthInch = settings.paperWidthInch.coerceAtMost(8.0f)
@@ -134,7 +134,6 @@ class PdfDocumentManager(private val context: Context) {
                 val availWidthPx = (canvasWidthPx - leftPx).coerceAtLeast(60f)
                 val availHeightPx = (canvasHeightPx - topPx).coerceAtLeast(36f)
 
-                // Hitung skala proporsional dengan memperhitungkan perbedaan DPI horizontal dan vertikal
                 val scaleXForFit = availWidthPx / page.width.toFloat()
                 val scaleYForFit = (availHeightPx / page.height.toFloat()) * (dpiX / dpiY)
                 val baseScaleX = minOf(scaleXForFit, scaleYForFit)
