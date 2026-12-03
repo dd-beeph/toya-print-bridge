@@ -116,13 +116,22 @@ class MainActivity : Activity() {
         actionBarLayout.addView(btnSelectPdf)
 
         val btnSettings = Button(this).apply {
-            text = "Pengaturan Format"
+            text = "Pengaturan & Kalibrasi"
             setOnClickListener {
-                PrintSettingsDialog.show(this@MainActivity, settingsRepository) { updated, msg ->
-                    currentSettings = updated
-                    settingsSummaryTextView.text = updated.toSummaryText()
-                    statusTextView.text = "Status: $msg"
-                }
+                PrintSettingsDialog.show(
+                    context = this@MainActivity,
+                    repository = settingsRepository,
+                    onSaved = { updated, msg ->
+                        currentSettings = updated
+                        settingsSummaryTextView.text = updated.toSummaryText()
+                        statusTextView.text = "Status: $msg"
+                    },
+                    onTestCalibration = { updated ->
+                        currentSettings = updated
+                        settingsSummaryTextView.text = updated.toSummaryText()
+                        startCalibrationPrint(updated)
+                    }
+                )
             }
         }
         actionBarLayout.addView(btnSettings, createHorizontalMarginParams(12))
@@ -277,6 +286,55 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Batal", null)
             .show()
+    }
+
+    private fun startCalibrationPrint(settings: PrintSettings) {
+        if (isPrinting) return
+        isPrinting = true
+        btnPrintInvoice.isEnabled = false
+        statusTextView.text = "Status: Membuat pola kalibrasi 3-ply..."
+
+        val singleCopySettings = settings.copy(copies = 1)
+
+        backgroundExecutor.execute {
+            var calBitmap: Bitmap? = null
+            try {
+                calBitmap = EscPosEncoder.createCalibrationBitmap(singleCopySettings)
+                val escPosBytes = EscPosEncoder.encodeDocument(listOf(calBitmap), singleCopySettings)
+                calBitmap.recycle()
+                calBitmap = null
+
+                usbPrinterManager.ensurePermissionAndPrint(
+                    data = escPosBytes,
+                    onProgress = { progressText ->
+                        mainHandler.post {
+                            statusTextView.text = "Status: $progressText"
+                        }
+                    },
+                    onResult = { result ->
+                        mainHandler.post {
+                            isPrinting = false
+                            btnPrintInvoice.isEnabled = pdfManager.pageCount > 0
+                            refreshPrinterStatus()
+                            result.onSuccess {
+                                statusTextView.text = "Status: Pola kalibrasi selesai dicetak. Periksa batas tepi dan rangkap ke-3."
+                            }.onFailure { err ->
+                                statusTextView.text = "Kesalahan Kalibrasi: ${err.message}"
+                            }
+                        }
+                    }
+                )
+            } catch (e: Exception) {
+                if (calBitmap != null && !calBitmap.isRecycled) {
+                    calBitmap.recycle()
+                }
+                mainHandler.post {
+                    isPrinting = false
+                    btnPrintInvoice.isEnabled = pdfManager.pageCount > 0
+                    statusTextView.text = "Kesalahan Kalibrasi: ${e.message}"
+                }
+            }
+        }
     }
 
     private fun startPrintJob(pageIndices: List<Int>) {
