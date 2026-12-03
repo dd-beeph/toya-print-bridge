@@ -16,8 +16,9 @@ class UsbPrinterManager(private val context: Context) {
 
     companion object {
         private const val ACTION_USB_PERMISSION = "com.toya.printbridge.USB_PERMISSION"
-        private const val CHUNK_SIZE = 4096
-        private const val TIMEOUT_MS = 10000
+        private const val CHUNK_SIZE = 512
+        private const val TIMEOUT_MS = 45000
+        private const val MAX_RETRIES_PER_CHUNK = 3
     }
 
     private val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -68,7 +69,9 @@ class UsbPrinterManager(private val context: Context) {
 
                 val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                 if (granted) {
-                    sendBytesToDevice(device, data, onProgress, onResult)
+                    Thread {
+                        sendBytesToDevice(device, data, onProgress, onResult)
+                    }.start()
                 } else {
                     onResult(Result.failure(SecurityException("Izin akses USB ke printer ditolak.")))
                 }
@@ -93,6 +96,10 @@ class UsbPrinterManager(private val context: Context) {
         }
         val pendingIntent = PendingIntent.getBroadcast(context, 0, permissionIntent, flags)
         usbManager.requestPermission(device, pendingIntent)
+    }
+
+    private fun isDeviceStillConnected(targetDevice: UsbDevice): Boolean {
+        return usbManager.deviceList.values.any { it.deviceId == targetDevice.deviceId }
     }
 
     private fun sendBytesToDevice(
@@ -125,11 +132,36 @@ class UsbPrinterManager(private val context: Context) {
             while (offset < total) {
                 val length = (total - offset).coerceAtMost(CHUNK_SIZE)
                 val chunk = data.copyOfRange(offset, offset + length)
-                val transferred = connection.bulkTransfer(outEndpoint, chunk, length, TIMEOUT_MS)
-                if (transferred < 0) {
-                    onResult(Result.failure(IllegalStateException("Pengiriman data terputus pada byte ke-$offset.")))
+
+                var transferred = -1
+                var attempt = 0
+
+                while (attempt < MAX_RETRIES_PER_CHUNK) {
+                    transferred = connection.bulkTransfer(outEndpoint, chunk, length, TIMEOUT_MS)
+                    if (transferred > 0) {
+                        break
+                    }
+
+                    if (!isDeviceStillConnected(device)) {
+                        onResult(Result.failure(IllegalStateException("Kabel USB/OTG terlepas saat mencetak pada byte ke-$offset.")))
+                        return
+                    }
+
+                    attempt++
+                    onProgress("Printer sedang memproses baris... menunggu buffer ($attempt/$MAX_RETRIES_PER_CHUNK)")
+                    try {
+                        Thread.sleep(600)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                }
+
+                if (transferred <= 0) {
+                    onResult(Result.failure(IllegalStateException("Printer tidak merespons setelah menunggu (byte ke-$offset dari $total). Periksa lampu Pause/Paper Out.")))
                     return
                 }
+
                 offset += transferred
                 val percent = ((offset.toLong() * 100L) / total.toLong()).toInt()
                 onProgress("Mengirim data cetak ke LX-310... $percent%")
