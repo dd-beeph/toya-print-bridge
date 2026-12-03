@@ -3,13 +3,25 @@ package com.toya.printbridge
 import android.content.Context
 
 enum class PrintQuality(val label: String) {
-    DRAFT("Cepat / Draft (120x72 DPI)"),
-    STANDARD("Standar / Seimbang (120x144 DPI)"),
-    HIGH("Tebal & Tajam 3-Ply (240x144 DPI)");
+    DRAFT("Cepat / Draft (120x72 DPI - 1x Ketukan)"),
+    STANDARD("Standar 3-Ply (120x144 DPI - Rapat)"),
+    HIGH("Ekstra Pekat 3-Ply (Ketukan Ganda / Double-Strike)");
 
     companion object {
         fun fromName(name: String?): PrintQuality {
             return entries.find { it.name == name } ?: STANDARD
+        }
+    }
+}
+
+enum class InkThickness(val label: String, val luminanceThreshold: Double, val thickenHorizontal: Boolean) {
+    NORMAL("Normal (Sesuai PDF Asli)", 195.0, false),
+    BOLD("Tebal (Perjelas Huruf Tipis 3-Ply)", 225.0, false),
+    EXTRA_BOLD("Sangat Pekat (Penebalan + Kontras Tinggi)", 235.0, true);
+
+    companion object {
+        fun fromName(name: String?): InkThickness {
+            return entries.find { it.name == name } ?: BOLD
         }
     }
 }
@@ -27,8 +39,8 @@ enum class LineSpacingMode(val label: String) {
 }
 
 enum class PaperFeedMode(val label: String) {
-    FORM_FEED("Maju ke Halaman Berikutnya (Form Feed)"),
-    TEAR_OFF("Maju ke Posisi Sobek (Tear-Off)"),
+    FORM_FEED("Maju Tepat ke Halaman Berikutnya (Form Feed)"),
+    TEAR_OFF("Maju ke Posisi Pisau Sobek (Tear-Off)"),
     NONE("Tetap di Posisi Baris Terakhir");
 
     companion object {
@@ -48,6 +60,7 @@ data class PrintSettings(
     val offsetVerticalMm: Float = 0.0f,
     val copies: Int = 1,
     val printQuality: PrintQuality = PrintQuality.STANDARD,
+    val inkThickness: InkThickness = InkThickness.BOLD,
     val lineSpacing: LineSpacingMode = LineSpacingMode.ONE_SIXTH,
     val paperFeedMode: PaperFeedMode = PaperFeedMode.FORM_FEED
 ) {
@@ -55,7 +68,7 @@ data class PrintSettings(
         return "Kertas: ${formatNum(paperWidthInch)} x ${formatNum(paperHeightInch)} inci (Panjang: ${formatNum(pageLengthInch)} inci) | " +
             "Margin Kiri/Atas: ${formatNum(marginLeftMm)}/${formatNum(marginTopMm)} mm | " +
             "Geser H/V: ${formatSignedNum(offsetHorizontalMm)}/${formatSignedNum(offsetVerticalMm)} mm | " +
-            "Cetak: ${copies}x | ${printQuality.label}"
+            "Cetak: ${copies}x | ${printQuality.label} | Tinta: ${inkThickness.label}"
     }
 
     private fun formatNum(value: Float): String {
@@ -81,6 +94,7 @@ class PrintSettingsRepository(context: Context) {
         private const val KEY_OFFSET_V = "offset_vertical_mm"
         private const val KEY_COPIES = "copies"
         private const val KEY_QUALITY = "print_quality"
+        private const val KEY_INK_THICKNESS = "ink_thickness"
         private const val KEY_LINE_SPACING = "line_spacing"
         private const val KEY_PAPER_FEED = "paper_feed"
     }
@@ -98,6 +112,7 @@ class PrintSettingsRepository(context: Context) {
             offsetVerticalMm = prefs.getFloat(KEY_OFFSET_V, 0.0f),
             copies = prefs.getInt(KEY_COPIES, 1).coerceIn(1, 10),
             printQuality = PrintQuality.fromName(prefs.getString(KEY_QUALITY, null)),
+            inkThickness = InkThickness.fromName(prefs.getString(KEY_INK_THICKNESS, null)),
             lineSpacing = LineSpacingMode.fromName(prefs.getString(KEY_LINE_SPACING, null)),
             paperFeedMode = PaperFeedMode.fromName(prefs.getString(KEY_PAPER_FEED, null))
         )
@@ -114,6 +129,7 @@ class PrintSettingsRepository(context: Context) {
             .putFloat(KEY_OFFSET_V, settings.offsetVerticalMm)
             .putInt(KEY_COPIES, settings.copies.coerceIn(1, 10))
             .putString(KEY_QUALITY, settings.printQuality.name)
+            .putString(KEY_INK_THICKNESS, settings.inkThickness.name)
             .putString(KEY_LINE_SPACING, settings.lineSpacing.name)
             .putString(KEY_PAPER_FEED, settings.paperFeedMode.name)
             .apply()
