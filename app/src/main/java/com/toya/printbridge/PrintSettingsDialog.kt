@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.text.InputType
 import android.widget.ArrayAdapter
+import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -17,7 +18,8 @@ object PrintSettingsDialog {
     fun show(
         context: Context,
         repository: PrintSettingsRepository,
-        onSaved: (PrintSettings, String) -> Unit
+        onSaved: (PrintSettings, String) -> Unit,
+        onTestCalibration: (PrintSettings) -> Unit
     ) {
         val current = repository.load()
 
@@ -131,7 +133,7 @@ object PrintSettingsDialog {
             allowNegative = true
         )
 
-        addSectionHeader("3. Kualitas Cetak & Tarikan Kertas")
+        addSectionHeader("3. Optimasi Rangkap 3-Ply & Tarikan Kertas")
         val inputCopies = addNumberInput(
             "Jumlah Cetak Ulang (Set) — Isi 1 jika memakai kertas 3-ply karbon",
             current.copies.toString(),
@@ -140,9 +142,16 @@ object PrintSettingsDialog {
 
         val qualityOptions = PrintQuality.entries.map { it.label }
         val spinnerQuality = addSpinnerInput(
-            "Kualitas & Ketebalan Cetak",
+            "Mode Ketukan Jarum (Kualitas Cetak)",
             qualityOptions,
             PrintQuality.entries.indexOf(current.printQuality)
+        )
+
+        val thicknessOptions = InkThickness.entries.map { it.label }
+        val spinnerThickness = addSpinnerInput(
+            "Ketebalan Huruf & Garis (Kontras Tinta 3-Ply)",
+            thicknessOptions,
+            InkThickness.entries.indexOf(current.inkThickness)
         )
 
         val spacingOptions = LineSpacingMode.entries.map { it.label }
@@ -159,40 +168,65 @@ object PrintSettingsDialog {
             PaperFeedMode.entries.indexOf(current.paperFeedMode)
         )
 
-        AlertDialog.Builder(context)
-            .setTitle("Pengaturan Format Faktur")
+        fun buildSettingsFromInputs(): PrintSettings {
+            return PrintSettings(
+                paperWidthInch = parseFloatSafe(inputWidth.text.toString(), current.paperWidthInch)
+                    .coerceIn(1.0f, 20.0f),
+                paperHeightInch = parseFloatSafe(inputHeight.text.toString(), current.paperHeightInch)
+                    .coerceIn(1.0f, 30.0f),
+                pageLengthInch = parseFloatSafe(inputPageLength.text.toString(), current.pageLengthInch)
+                    .coerceIn(1.0f, 30.0f),
+                marginLeftMm = parseFloatSafe(inputMarginLeft.text.toString(), current.marginLeftMm)
+                    .coerceIn(0.0f, 100.0f),
+                marginTopMm = parseFloatSafe(inputMarginTop.text.toString(), current.marginTopMm)
+                    .coerceIn(0.0f, 100.0f),
+                offsetHorizontalMm = parseFloatSafe(inputOffsetH.text.toString(), current.offsetHorizontalMm)
+                    .coerceIn(-50.0f, 50.0f),
+                offsetVerticalMm = parseFloatSafe(inputOffsetV.text.toString(), current.offsetVerticalMm)
+                    .coerceIn(-50.0f, 50.0f),
+                copies = parseIntSafe(inputCopies.text.toString(), current.copies)
+                    .coerceIn(1, 10),
+                printQuality = PrintQuality.entries[spinnerQuality.selectedItemPosition],
+                inkThickness = InkThickness.entries[spinnerThickness.selectedItemPosition],
+                lineSpacing = LineSpacingMode.entries[spinnerSpacing.selectedItemPosition],
+                paperFeedMode = PaperFeedMode.entries[spinnerFeed.selectedItemPosition]
+            )
+        }
+
+        val dialog = AlertDialog.Builder(context)
+            .setTitle("Pengaturan Format & Kalibrasi 3-Ply")
             .setView(scrollView)
             .setPositiveButton("Simpan Pengaturan") { _, _ ->
-                val updated = PrintSettings(
-                    paperWidthInch = parseFloatSafe(inputWidth.text.toString(), current.paperWidthInch)
-                        .coerceIn(1.0f, 20.0f),
-                    paperHeightInch = parseFloatSafe(inputHeight.text.toString(), current.paperHeightInch)
-                        .coerceIn(1.0f, 30.0f),
-                    pageLengthInch = parseFloatSafe(inputPageLength.text.toString(), current.pageLengthInch)
-                        .coerceIn(1.0f, 30.0f),
-                    marginLeftMm = parseFloatSafe(inputMarginLeft.text.toString(), current.marginLeftMm)
-                        .coerceIn(0.0f, 100.0f),
-                    marginTopMm = parseFloatSafe(inputMarginTop.text.toString(), current.marginTopMm)
-                        .coerceIn(0.0f, 100.0f),
-                    offsetHorizontalMm = parseFloatSafe(inputOffsetH.text.toString(), current.offsetHorizontalMm)
-                        .coerceIn(-50.0f, 50.0f),
-                    offsetVerticalMm = parseFloatSafe(inputOffsetV.text.toString(), current.offsetVerticalMm)
-                        .coerceIn(-50.0f, 50.0f),
-                    copies = parseIntSafe(inputCopies.text.toString(), current.copies)
-                        .coerceIn(1, 10),
-                    printQuality = PrintQuality.entries[spinnerQuality.selectedItemPosition],
-                    lineSpacing = LineSpacingMode.entries[spinnerSpacing.selectedItemPosition],
-                    paperFeedMode = PaperFeedMode.entries[spinnerFeed.selectedItemPosition]
-                )
+                val updated = buildSettingsFromInputs()
                 repository.save(updated)
-                onSaved(updated, "Pengaturan format faktur berhasil disimpan.")
+                onSaved(updated, "Pengaturan format & kalibrasi 3-ply berhasil disimpan.")
             }
-            .setNeutralButton("Reset Default (9.5 x 5.5)") { _, _ ->
+            .setNeutralButton("Reset Default") { _, _ ->
                 val reset = repository.resetToDefault()
                 onSaved(reset, "Pengaturan dikembalikan ke standar 9,5 x 5,5 inci.")
             }
             .setNegativeButton("Batal", null)
-            .show()
+            .create()
+
+        val btnTestPrint = Button(context).apply {
+            text = "Simpan & Cetak Pola Kalibrasi (1 Lembar Uji)"
+            setOnClickListener {
+                val updated = buildSettingsFromInputs()
+                repository.save(updated)
+                onSaved(updated, "Menjalankan cetak pola kalibrasi...")
+                dialog.dismiss()
+                onTestCalibration(updated)
+            }
+        }
+        val testBtnParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = 24
+        }
+        container.addView(btnTestPrint, testBtnParams)
+
+        dialog.show()
     }
 
     private fun parseFloatSafe(raw: String, fallback: Float): Float {
